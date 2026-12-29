@@ -29,6 +29,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: tag1consulting/ai-pr-review/container-action@main
         with:
           api-key: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -129,7 +130,7 @@ The "Review action" column above is this bot's default behavior. Set the `approv
 
 ## Requirements
 
-**The container action is the recommended way to run ai-pr-review.** It pulls a public multi-arch image from GHCR (linux/amd64 and linux/arm64). No additional authentication or toolchain setup required. Most analyzer binaries (shellcheck, semgrep, trufflehog, ruff, golangci-lint, hadolint, checkov, phpcs, phpstan, kube-linter, tflint) ship pre-installed at pinned versions. ESLint is not bundled (it runs from the consumer's `node_modules` / `npx` via the project's own config); the review proceeds without ESLint findings if no JS toolchain is present.
+**The container action is the recommended way to run ai-pr-review.** It pulls a public multi-arch image from GHCR (linux/amd64 and linux/arm64). No additional authentication or toolchain setup required. Most analyzer binaries (shellcheck, semgrep, trufflehog, ruff, golangci-lint, hadolint, checkov, phpcs, phpstan, kube-linter, tflint) ship pre-installed at pinned versions. ESLint is not bundled. The engine runs an `eslint` binary only when one is on `PATH`, never from `node_modules` or `npx`. The review proceeds without ESLint findings when there is none.
 
 If you prefer to run without Docker (e.g., on self-hosted runners without container support), the [direct action reference](docs/installation-direct-action.md) and [git submodule](docs/installation-submodule.md) methods work as standard GitHub Actions composite actions. These require:
 
@@ -155,7 +156,7 @@ The example workflow in [examples/workflows/pr-review.yml](examples/workflows/pr
   env:
     FORCE_FULL_DIFF: ${{ contains(github.event.pull_request.labels.*.name, 'ai-review-rescan') }}
   with:
-    image-tag: ${{ vars.AI_REVIEW_IMAGE_TAG || 'latest' }}  # or pin to a release tag, e.g. '2.24.1'
+    image-tag: ${{ vars.AI_REVIEW_IMAGE_TAG || 'latest' }}  # or pin to a release tag, e.g. '2.25.0'
     provider: ${{ vars.AI_REVIEW_PROVIDER || 'anthropic' }}
     api-key: ${{ secrets.AI_REVIEW_API_KEY }}
     base-url: ${{ vars.AI_REVIEW_BASE_URL || '' }}
@@ -178,7 +179,7 @@ See [examples/README.md](examples/README.md) for the complete setup walkthrough 
 | `AI_REVIEW_BASE_URL` | Variable | No | Custom endpoint URL (for `openai-compatible` or `bedrock-proxy`) |
 | `AI_REVIEW_MODEL_STANDARD` | Variable | No | Override the standard model ID |
 | `AI_REVIEW_MODEL_PREMIUM` | Variable | No | Override the premium model ID (full mode only) |
-| `AI_REVIEW_IMAGE_TAG` | Variable | No | Container image tag (default `latest`; set to `dev` to dogfood pre-release builds or pin to a release like `2.24.1`: image tags published by `publish-image.yml` strip the `v` prefix) |
+| `AI_REVIEW_IMAGE_TAG` | Variable | No | Container image tag (default `latest`; set to `dev` to dogfood pre-release builds or pin to a release like `2.25.0`: image tags published by `publish-image.yml` strip the `v` prefix) |
 | `AI_REVIEW_IGNORE_MERGE_COMMITS` | Variable | No | `false` to disable stripping of base-branch merge commits from the diff before review (default `true`) |
 | `AI_REVIEW_CONTEXT_ENRICHMENT` | Variable | No | `true` to enable tree-sitter symbol-context injection (default `true` for the container action, `false` for the direct action) |
 | `AI_REVIEW_SARIF_PATHS` | Variable | No | Comma-separated SARIF 2.1.0 file paths to merge as findings (default `''`) |
@@ -221,8 +222,8 @@ Once `ai-pr-review.yml` is merged to your default branch, users with write acces
 | `/ai-pr-review review-full` | Run all agents (full mode). `/ai-pr-review full` is an alias |
 | `/ai-pr-review skip` | Add `skip-ai-review` label |
 | `/ai-pr-review help` | Post command list as reply |
-| `/ai-pr-review dismiss [F<n>]` | Mark a finding a false positive. Reply on the inline comment thread, **or** post `dismiss F<n>` as a top-level comment using the `[F<n>]` ID shown on either an inline or body-level finding. Either way the matching inline thread is resolved, and the `CHANGES_REQUESTED` review is dismissed once every thread is resolved. If that clears the last active finding PR-wide and the actor is OWNER/MEMBER, the PR is also approved. See [Auto-approve on clear](docs/slash-commands.md#auto-approve-on-clear). |
-| `/ai-pr-review false-positive [reason]` | Persist a false-positive verdict. Post as a reply on the AI's inline finding (recommended: resolves the thread and dismisses the owning review on success, same mechanics as `dismiss`) **or** as a top-level PR comment. Requires `enable-feedback-loop: 'true'`. OWNER/MEMBER only. |
+| `/ai-pr-review dismiss [F<n>]` | Mark a finding a false positive. Reply on the inline comment thread, **or** post `dismiss F<n>` as a top-level comment using the `[F<n>]` ID shown on either an inline or body-level finding. Either way the matching inline thread is resolved, and the `CHANGES_REQUESTED` review is dismissed once every thread is resolved. If a reply on an inline thread clears the last active finding PR-wide and the actor is an organization member with write access who is not the PR author, the PR is also approved. A top-level comment does not approve in the shipped workflow. See [Auto-approve on clear](docs/slash-commands.md#auto-approve-on-clear). |
+| `/ai-pr-review false-positive [reason]` | Persist a false-positive verdict. Post as a reply on the AI's inline finding (recommended: resolves the thread and dismisses the owning review on success, same mechanics as `dismiss`) **or** as a top-level PR comment. Requires `enable-feedback-loop: 'true'`. Organization members with write access only. |
 | `/ai-pr-review wont-fix [reason]` | Persist a "won't fix / by design" verdict. Same posting rules and dismissal mechanics as `false-positive` (review-thread reply preferred). |
 | `/ai-pr-review fixed [F<n>] [sha]` | Mark a finding as fixed in code: the opposite claim from `dismiss`/`false-positive`/`wont-fix`. Same resolution/dismissal mechanics as `dismiss`, but never triggers the auto-approve escalation (a fix claim isn't a verified fix) and never writes to the feedback store (it isn't a verdict the finding was wrong). The optional commit SHA is echoed bare in the reply so GitHub auto-links it; it's never validated. |
 | `/ai-pr-review feedback <text>` | Persist free-form feedback for future review runs to consider. |
@@ -230,6 +231,10 @@ Once `ai-pr-review.yml` is merged to your default branch, users with write acces
 | `/ai-pr-review revise <hint>` | Ask the agent to revise its verdict with a hint (stub for now). |
 
 Slash commands are built into the canonical [examples/workflows/pr-review.yml](examples/workflows/pr-review.yml) template. Copy that single file to `.github/workflows/ai-pr-review.yml` and both automatic review and slash commands are wired in one place. The `slash-commands` job calls a [reusable workflow](https://docs.github.com/en/actions/sharing-automations/reusing-workflows) hosted here, so all command logic is maintained upstream. See [docs/slash-commands.md](docs/slash-commands.md) for details and the default-branch dispatch requirement.
+
+## Fork pull requests
+
+By default (`AI_FORK_POLICY=block`), the engine does not review a fork pull request and posts one pause comment. Set `AI_FORK_POLICY=auto` to review a fork pull request at once, with no maintainer step. Under `auto`, a non-trusted author gets a limited run: a scrubbed environment, fewer analyzers, no PR body in the prompts, a COMMENT-only output, and spend caps. Set `AI_FORK_POLICY=label` to require a maintainer approval of each commit. The checkout step must set `persist-credentials: false`. See [docs/fork-prs.md](docs/fork-prs.md) and [SECURITY.md](SECURITY.md).
 
 ## Action inputs
 
@@ -246,7 +251,7 @@ Slash commands are built into the canonical [examples/workflows/pr-review.yml](e
 | `pr-number` | No | `''` | PR number (required for `pr` target; unused in standalone) |
 | `base-ref` | **Yes** | none | Base branch name |
 | `head-sha` | **Yes** | none | Head commit SHA |
-| `policy-source` | No | `base-ref` | Where `.ai-pr-review/policy.yml` (or its `.github/ai-pr-review/policy.yml` fallback) is read from (`base-ref` or `workspace`). On Bitbucket the verdict owners file `.bitbucket/CODEOWNERS` does not follow this setting. It is always read from the target branch. See [Configuration: Action inputs](docs/configuration.md#action-inputs) and [Policies: Security](docs/policy.md) before setting `workspace`. |
+| `policy-source` | No | `base-ref` | Where `.ai-pr-review/policy.yml` and `.ai-pr-review/suppressions.json` (or their `.github/ai-pr-review/` fallbacks) are read from (`base-ref` or `workspace`). On Bitbucket the verdict owners file `.bitbucket/CODEOWNERS` does not follow this setting. It is always read from the target branch. See [Configuration: Action inputs](docs/configuration.md#action-inputs) and [Policies: Security](docs/policy.md) before setting `workspace`. |
 | `github-token` | **Yes** | none | GitHub token with `pull-requests: write` |
 | `parallel` | No | `true` | Run agents in parallel (tiered fan-out). Set to `false` to revert to sequential if you hit provider rate limits |
 | `temperature` | No | `0.3` | Sampling temperature for LLM calls (float in [0, 2]). Not sent to models that reject or discourage a non-default value (currently Claude Opus 4.7, 4.8, 5 and 5.5, Claude Sonnet 5 and 5.5, Claude Haiku 5.5, OpenAI `o1`/`o3`/`o4`, `gpt-5`, `gpt-5.5`, `gpt-5.6-*`, `gpt-6*`, and Gemini 3), where the provider's default applies. `gpt-5.4` and `gpt-5.4-mini` still receive it. The exact list is `resolve_temperature()` in `ai_pr_review/llm/_config.py`. |
@@ -444,7 +449,7 @@ The container action ships all analyzer binaries pre-installed. For the direct-a
 | **hadolint** | `Dockerfile*`, `*.dockerfile` | `error`→High, `warning`→Medium, else→Low | 90 | `hadolint` |
 | **checkov** | `.tf`, `.tfvars`, `.yaml`, `.yml`, `Dockerfile*`, `.json` | `CKV2_*` and `CKV_SECRET_*`→High; all other checks→Medium | 80 | `checkov` |
 | **phpcs** | `.php`, `.module`, `.inc`, `.theme`, `.install`, `.profile` | `ERROR`→High, `WARNING`→Medium; honors the repo phpcs ruleset's file scope and installed rules (read as data, never passed to phpcs), Drupal+DrupalPractice only for Drupal repos, else PSR12 | 90 | `phpcs` |
-| **eslint** | `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs` | severity 2→High, severity 1→Medium; uses consumer's config, no-op if no `eslint.config.*` or `.eslintrc.*` found | 90 | `eslint` |
+| **eslint** | `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs` | severity 2→High, severity 1→Medium. Uses a data config (`.eslintrc.json`, `.eslintrc.yaml`, `.eslintrc.yml`, `.eslintrc` or `package.json` `eslintConfig`) from the base ref only, with no `extends`, `plugins`, `parser` or `processor`. Skipped when there is none, or when the base ref has a JavaScript config | 90 | `eslint` |
 | **phpstan** | `.php`, `.module`, `.inc`, `.theme`, `.install`, `.profile` | Severity follows `PHPSTAN_LEVEL` (8-9 High, 5-7 Medium, 0-4 Low); always runs at level `PHPSTAN_LEVEL` (default 3). A project's own `phpstan.neon`/`phpstan.neon.dist` is never auto-discovered, since the analyzed workspace may be untrusted fork-PR content | 85 | `phpstan` |
 | **kube-linter** | `.yaml`, `.yml`, `.json` with `apiVersion:` + `kind:` headers | Security checks such as `privileged-container` and `host-network`→High, all others→Medium (reliability-focused: missing probes, resource limits, etc.) | 85 | `kube-linter` |
 | **tflint** | `.tf`, `.tfvars` | `error`→High, `warning`→Medium, `notice`→Low; runs per Terraform module directory | 90 | `tflint` |

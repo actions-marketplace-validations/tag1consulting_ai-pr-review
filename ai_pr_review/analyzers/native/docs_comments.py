@@ -31,6 +31,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from ai_pr_review.analyzers._env import tool_env
 from ai_pr_review.analyzers.native._paths import strip_workspace_prefix
 from ai_pr_review.context.treesitter import _attr_or_call
 from ai_pr_review.findings.models import Finding
@@ -317,7 +318,8 @@ def _preceding_comment_text(func_node: object, src_bytes: bytes) -> str | None:
 
 def _parse_file(path: Path, grammar: str) -> tuple[object, bytes] | None:
     try:
-        from tree_sitter_language_pack import get_parser
+        from tree_sitter import Parser
+        from tree_sitter_language_pack import get_language
     except ImportError as exc:
         logger.warning(
             "[ai-pr-review] WARNING: tree-sitter-language-pack unavailable; "
@@ -326,14 +328,14 @@ def _parse_file(path: Path, grammar: str) -> tuple[object, bytes] | None:
         )
         return None
     try:
-        # #896 follow-up: see context/treesitter.py's identical get_parser()
+        # #896 follow-up: see context/treesitter.py's identical Parser(get_language())
         # call for why this is annotated Any rather than the real Parser
         # type -- a static type: ignore tied to one specific parse()
         # overload/error code is itself version-specific against
         # tree-sitter-language-pack's unpinned upper bound, and silently
         # flips between "real error" and "unused ignore" as whichever
         # version gets resolved changes.
-        parser: Any = get_parser(grammar)
+        parser: Any = Parser(get_language(grammar))
     except Exception as exc:
         logger.warning("[ai-pr-review] WARNING: could not load tree-sitter grammar %r: %s", grammar, exc)
         return None
@@ -343,7 +345,7 @@ def _parse_file(path: Path, grammar: str) -> tuple[object, bytes] | None:
         logger.warning("[ai-pr-review] WARNING: could not read %s: %s", path, exc)
         return None
     src_bytes = src.encode()
-    # See context/treesitter.py's identical fallback: get_parser()'s Parser
+    # See context/treesitter.py's identical fallback: the Parser
     # has accepted bytes-only or str-only depending on the pack version. Try
     # bytes first since that matches the currently pinned range's real
     # behavior, fall back to str for older/alternate pack versions.
@@ -460,6 +462,7 @@ def _run_ruff_isolated(py_files: list[str], select: str) -> list[dict[str, objec
             capture_output=True,
             text=True,
             timeout=_TIMEOUT_SECS,
+            env=tool_env(),
         )
     except subprocess.TimeoutExpired as exc:
         logger.warning("[ai-pr-review] WARNING: ruff timed out after %ss; skipping.", exc.timeout)
